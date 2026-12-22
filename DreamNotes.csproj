@@ -1,0 +1,39 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>Assets\DreamNotes.ico</ApplicationIcon>
+    <AssemblyName>DreamNotes</AssemblyName>
+    <RootNamespace>DreamNotes</RootNamespace>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>DreamNotes</Product>
+    <Title>DreamNotes</Title>
+    <Authors>teddream.tw</Authors>
+    <Company>teddream.tw</Company>
+    <Copyright>Copyright (c) 2026 teddream.tw (MIT License)</Copyright>
+    <PackageId>DreamNotes</PackageId>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/nnwa1689/DreamNotes</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/nnwa1689/DreamNotes</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <Description>Windows iCloud 備忘錄桌面工具，由 https://teddream.tw/ 發想，反重力開發。</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\DreamNotes.ico" />
+    <Resource Include="Assets\DreamNotes.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+  </ItemGroup>
+
+</Project>

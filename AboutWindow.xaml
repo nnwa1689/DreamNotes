@@ -1,0 +1,87 @@
+<Window x:Class="DreamNotes.AboutWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="關於 DreamNotes"
+        Icon="pack://application:,,,/Assets/DreamNotes.ico"
+        SizeToContent="Height"
+        Width="420"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="#F5F5F7"
+        FontFamily="Segoe UI, Microsoft JhengHei UI">
+    <Border Background="#FFFFFF"
+            BorderBrush="#E2E2E7"
+            BorderThickness="1"
+            CornerRadius="12"
+            Margin="16"
+            Padding="28,24">
+        <StackPanel HorizontalAlignment="Center">
+            <Image Source="pack://application:,,,/Assets/DreamNotes.png"
+                   Width="64"
+                   Height="64"
+                   RenderOptions.BitmapScalingMode="HighQuality"
+                   HorizontalAlignment="Center"
+                   Margin="0,0,0,10"/>
+
+            <TextBlock Text="DreamNotes"
+                       FontSize="20"
+                       FontWeight="Bold"
+                       Foreground="#1C1C1E"
+                       HorizontalAlignment="Center"/>
+
+            <TextBlock x:Name="VersionText"
+                       Text="版本 1.0.0"
+                       FontSize="12.5"
+                       Foreground="#8E8E93"
+                       HorizontalAlignment="Center"
+                       Margin="0,3,0,14"/>
+
+            <Border Height="1" Background="#EFEFF4" Margin="0,0,0,14"/>
+
+            <TextBlock TextWrapping="Wrap"
+                       TextAlignment="Center"
+                       FontSize="13"
+                       Foreground="#2C2C2E"
+                       LineHeight="22"
+                       Margin="0,0,0,10">
+                <Run Text="由 "/>
+                <Hyperlink NavigateUri="https://teddream.tw/" RequestNavigate="Hyperlink_RequestNavigate" Foreground="#007AFF">https://teddream.tw/</Hyperlink>
+                <Run Text=" 發想，反重力開發"/>
+            </TextBlock>
+
+            <TextBlock Text="授權條款：MIT License"
+                       FontSize="12.5"
+                       Foreground="#555558"
+                       HorizontalAlignment="Center"
+                       Margin="0,0,0,6"/>
+
+            <TextBlock FontSize="12.5"
+                       Foreground="#555558"
+                       HorizontalAlignment="Center"
+                       Margin="0,0,0,14">
+                <Run Text="GitHub："/>
+                <Hyperlink NavigateUri="https://github.com/nnwa1689/DreamNotes" RequestNavigate="Hyperlink_RequestNavigate" Foreground="#007AFF">github.com/nnwa1689/DreamNotes</Hyperlink>
+            </TextBlock>
+
+            <TextBlock Text="© 2026 teddream.tw"
+                       FontSize="11.5"
+                       Foreground="#8E8E93"
+                       HorizontalAlignment="Center"
+                       Margin="0,0,0,18"/>
+
+            <Button Content="確定"
+                    Width="100"
+                    Padding="0,7"
+                    FontSize="13"
+                    FontWeight="SemiBold"
+                    Background="#F5C430"
+                    Foreground="#1C1C1E"
+                    BorderThickness="0"
+                    Cursor="Hand"
+                    HorizontalAlignment="Center"
+                    IsDefault="True"
+                    IsCancel="True"
+                    Click="CloseButton_Click"/>
+        </StackPanel>
+    </Border>
+</Window>
