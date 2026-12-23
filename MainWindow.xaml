@@ -118,6 +118,11 @@
                                Foreground="#8E8E93"
                                VerticalAlignment="Center"
                                Margin="0,0,10,0"/>
+                    <Button x:Name="AutoLoginButton"
+                            Content="🔑 自動登入"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            Click="AutoLoginButton_Click"
+                            ToolTip="設定本機加密保存的 iCloud 自動填入登入"/>
                     <Button x:Name="PasswordLockButton"
                             Content="🔒 密碼鎖"
                             Style="{StaticResource ToolbarButtonStyle}"

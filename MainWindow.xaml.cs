@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -37,6 +38,7 @@ public partial class MainWindow : Window
     private readonly TrayService _trayService = new();
     private readonly CookiePersistenceService _cookieService = new();
     private readonly AppLockService _appLockService = new();
+    private readonly AutoLoginService _autoLoginService = new();
     private readonly List<CoreWebView2Frame> _notesFrames = [];
     private readonly List<CapturedNoteImage> _recentNoteImages = [];
     private readonly object _imageLock = new();
@@ -46,6 +48,12 @@ public partial class MainWindow : Window
     private bool _hasShownTrayHint;
     private bool _isWebViewReady;
     private bool _isLocked;
+    private bool _autoLoginPwdSubmitted;
+    private bool _autoLoginLoopRunning;
+    private static readonly string AutoLoginLogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DreamNotes",
+        "autologin.log");
 
     public MainWindow()
     {
@@ -81,6 +89,7 @@ public partial class MainWindow : Window
     {
         _hotkeyService.RegisterToggleHotkey(this);
         UpdatePasswordButtonLabel();
+        UpdateAutoLoginButtonLabel();
         if (_appLockService.IsEnabled)
         {
             LockApp();
@@ -292,9 +301,11 @@ public partial class MainWindow : Window
             {
                 await frame.ExecuteScriptAsync(ScrollbarCss);
                 await ApplyHideTopBarToFrameAsync(frame);
-                // Re-apply after SPA renders its header
+                StartAutoLoginLoop();
+                // Re-apply after SPA renders its header / login widget
                 await Task.Delay(1200);
                 await ApplyHideTopBarToFrameAsync(frame);
+                StartAutoLoginLoop();
             }
             catch
             {
@@ -310,6 +321,7 @@ public partial class MainWindow : Window
         if (url.Contains("ckdatabasews", StringComparison.OrdinalIgnoreCase)
             && NotesWebView.CoreWebView2 is not null)
         {
+            _autoLoginPwdSubmitted = false; // Logged in successfully; reset for future expirations
             await _cookieService.SaveCookiesAsync(NotesWebView.CoreWebView2, url);
             return;
         }
@@ -512,6 +524,7 @@ public partial class MainWindow : Window
             }
 
             await ApplyHideTopBarEverywhereAsync();
+            StartAutoLoginLoop();
             StatusText.Text = _hotkeyService.IsRegistered ? "iCloud 即時同步 · Ctrl+Alt+N" : "iCloud 即時同步";
         }
         else
@@ -547,10 +560,338 @@ public partial class MainWindow : Window
         if (_isWebViewReady) NotesWebView.CoreWebView2?.Navigate(ICloudNotesUrl);
     }
 
+    private static void LogAutoLogin(string message)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(AutoLoginLogPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.AppendAllText(AutoLoginLogPath, $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+        }
+    }
+
+    private void StartAutoLoginLoop()
+    {
+        if (!_autoLoginService.IsEnabled || _autoLoginPwdSubmitted || _autoLoginLoopRunning)
+        {
+            return;
+        }
+
+        _ = RunAutoLoginLoopAsync();
+    }
+
+    private async Task RunAutoLoginLoopAsync()
+    {
+        if (_autoLoginLoopRunning) return;
+        _autoLoginLoopRunning = true;
+        LogAutoLogin($"Loop started (locked={_isLocked}, frames={_notesFrames.Count})");
+
+        try
+        {
+            var activeTicks = 0;
+            while (_autoLoginService.IsEnabled && !_autoLoginPwdSubmitted && activeTicks < 35)
+            {
+                if (_isLocked || !_isWebViewReady || NotesWebView.CoreWebView2 is null || NotesWebView.Visibility != Visibility.Visible)
+                {
+                    await Task.Delay(400);
+                    continue;
+                }
+
+                activeTicks++;
+                var includeDomDump = activeTicks is 1 or 5 or 12;
+
+                // 1. Check main document (outer "登入" button, notes iframe check, or inline login form)
+                var mainRes = await ExecuteAutoLoginStepAsync(
+                    script => NotesWebView.CoreWebView2.ExecuteScriptAsync(script),
+                    isMainFrame: true,
+                    includeDomDump: includeDomDump);
+
+                if (!string.IsNullOrEmpty(mainRes) && (includeDomDump || !mainRes.Contains("\"action\":\"idle\"")))
+                {
+                    LogAutoLogin($"[main #{activeTicks}] {mainRes}");
+                }
+
+                if (mainRes.Contains("\"action\":\"notes-loaded\""))
+                {
+                    LogAutoLogin("Notes loaded, stopping loop.");
+                    return;
+                }
+
+                if (mainRes.Contains("\"action\":\"error-visible\"") || mainRes.Contains("\"action\":\"submitted-pwd\""))
+                {
+                    _autoLoginPwdSubmitted = true;
+                    LogAutoLogin("Stopping loop due to main action.");
+                    return;
+                }
+
+                // 2. Check all child frames (e.g., idmsa.apple.com)
+                foreach (var frame in _notesFrames.ToList())
+                {
+                    var frameRes = await ExecuteAutoLoginStepAsync(
+                        script => frame.ExecuteScriptAsync(script),
+                        isMainFrame: false,
+                        includeDomDump: includeDomDump);
+
+                    if (!string.IsNullOrEmpty(frameRes)
+                        && !frameRes.Contains("\"action\":\"skip\"")
+                        && (includeDomDump || !frameRes.Contains("\"action\":\"idle\"")))
+                    {
+                        LogAutoLogin($"[frame #{activeTicks}] {frameRes}");
+                    }
+
+                    if (frameRes.Contains("\"action\":\"error-visible\"") || frameRes.Contains("\"action\":\"submitted-pwd\""))
+                    {
+                        _autoLoginPwdSubmitted = true;
+                        LogAutoLogin("Stopping loop due to frame action.");
+                        return;
+                    }
+                }
+
+                await Task.Delay(750);
+            }
+
+            LogAutoLogin($"Loop ended (ticks={activeTicks}, pwdSubmitted={_autoLoginPwdSubmitted})");
+        }
+        finally
+        {
+            _autoLoginLoopRunning = false;
+        }
+    }
+
+    private async Task<string> ExecuteAutoLoginStepAsync(Func<string, Task<string>> runner, bool isMainFrame, bool includeDomDump)
+    {
+        var appleIdJson = JsonSerializer.Serialize(_autoLoginService.AppleId);
+        var passwordJson = JsonSerializer.Serialize(_autoLoginService.Password);
+        var isMainJs = isMainFrame ? "true" : "false";
+        var dumpJs = includeDomDump ? "true" : "false";
+
+        var script = $$"""
+            (function() {
+                const host = (location.hostname || '').toLowerCase();
+                const href = location.href || '';
+                if (!host.includes('apple.com') && !host.includes('icloud.com')) {
+                    return JSON.stringify({ host, action: 'skip' });
+                }
+                if (href.includes('/applications/notes')) {
+                    return JSON.stringify({ host, action: 'skip' });
+                }
+
+                const isMain = {{isMainJs}};
+                const wantDump = {{dumpJs}};
+                const appleId = {{appleIdJson}};
+                const password = {{passwordJson}};
+
+                function queryAllDeep(selector, root = document, out = []) {
+                    try {
+                        for (const el of root.querySelectorAll(selector)) out.push(el);
+                        for (const el of root.querySelectorAll('*')) {
+                            if (el.shadowRoot) queryAllDeep(selector, el.shadowRoot, out);
+                        }
+                    } catch {}
+                    return out;
+                }
+
+                function queryDeep(selector) {
+                    const list = queryAllDeep(selector);
+                    return list.length > 0 ? list[0] : null;
+                }
+
+                function isVisible(el) {
+                    if (!el) return false;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) return false;
+                    let cur = el;
+                    while (cur && cur.nodeType === 1) {
+                        const style = getComputedStyle(cur);
+                        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.05) {
+                            return false;
+                        }
+                        if (cur.getAttribute('aria-hidden') === 'true') {
+                            return false;
+                        }
+                        if ((style.overflow === 'hidden' || style.overflowY === 'hidden') && cur.getBoundingClientRect().height < 5) {
+                            return false;
+                        }
+                        cur = cur.parentElement;
+                    }
+                    return true;
+                }
+
+                function isInteractableInput(el) {
+                    return isVisible(el) && !el.disabled && !el.readOnly && el.tabIndex !== -1;
+                }
+
+                function dumpDom() {
+                    if (!wantDump) return undefined;
+                    const inputs = queryAllDeep('input').filter(isVisible).slice(0, 8).map(i => ({
+                        id: i.id, type: i.type, name: i.name, ac: i.autocomplete, hasVal: !!(i.value && i.value.length)
+                    }));
+                    const btns = queryAllDeep('button, ui-button, [role="button"], a').filter(isVisible).slice(0, 10).map(b => ({
+                        tag: b.tagName, id: b.id, cls: (b.className || '').toString().slice(0, 40), txt: (b.innerText || b.textContent || '').trim().slice(0, 30)
+                    }));
+                    const iframes = Array.from(document.querySelectorAll('iframe')).map(f => (f.src || '').slice(0, 80));
+                    return { inputs, btns, iframes };
+                }
+
+                function setNativeValue(input, val) {
+                    input.focus();
+                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                    if (setter) setter.call(input, val);
+                    else input.value = val;
+                    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, composed: true }));
+                    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', bubbles: true, composed: true }));
+                    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                }
+
+                function pressEnter(input) {
+                    const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true };
+                    input.dispatchEvent(new KeyboardEvent('keydown', opts));
+                    input.dispatchEvent(new KeyboardEvent('keypress', opts));
+                    input.dispatchEvent(new KeyboardEvent('keyup', opts));
+                }
+
+                function findSubmitBtn() {
+                    const direct = queryAllDeep('#sign-in, button[type="submit"], #continue-btn').find(b => isVisible(b) && !b.disabled);
+                    if (direct) return direct;
+                    return queryAllDeep('button, ui-button, [role="button"]').find(b => {
+                        if (!isVisible(b) || b.disabled) return false;
+                        const txt = (b.innerText || b.textContent || '').trim();
+                        return txt === '繼續' || txt === 'Continue' || txt === '登入' || txt === 'Sign In';
+                    });
+                }
+
+                // 0. If main page already loaded Notes iframe, we are logged in!
+                if (isMain && document.querySelector('iframe[src*="notes"]')) {
+                    return JSON.stringify({ host, action: 'notes-loaded' });
+                }
+
+                // 1. Check for login error message (never loop on wrong password!)
+                const err = queryAllDeep('#errMsg, .form-message, .si-error-message, [role="alert"]').find(el => isVisible(el) && (el.innerText || '').trim().length > 0);
+                if (err) {
+                    return JSON.stringify({ host, action: 'error-visible', err: (err.innerText || '').trim().slice(0, 80) });
+                }
+
+                // 2. Check "Keep me signed in" checkbox if visible
+                const remember = queryAllDeep('#remember-me, input[type="checkbox"]').find(isVisible);
+                if (remember && !remember.checked) {
+                    remember.click();
+                }
+
+                // 3. Step 1 of Apple ID login: ALWAYS check & fill Apple ID FIRST!
+                // Note: idmsa.apple.com keeps #password_text_field in the DOM even on Step 1.
+                const idCandidates = queryAllDeep('#account_name_text_field, input[autocomplete*="username"], input[type="email"], input[name="accountName"]');
+                const idInput = idCandidates.find(isInteractableInput);
+                const idHasValue = !!(idInput && idInput.value && idInput.value.trim().length > 0);
+
+                if (idInput && !idHasValue && !window.__dnSubmittedId) {
+                    setNativeValue(idInput, appleId);
+                    window.__dnSubmittedId = true;
+                    setTimeout(() => {
+                        const btn = findSubmitBtn();
+                        if (btn) btn.click();
+                        else pressEnter(idInput);
+                    }, 350);
+                    return JSON.stringify({ host, action: 'submitted-id' });
+                }
+
+                // 4. Step 2a: If Passkey prompt appears ("使用密碼繼續" / "Continue with Password"), click it
+                const continuePwd = queryAllDeep('#continue-password, button, ui-button, [role="button"]').find(el => {
+                    if (!isVisible(el)) return false;
+                    if (el.id === 'continue-password') return true;
+                    const txt = (el.innerText || el.textContent || '').trim();
+                    return txt.includes('使用密碼繼續') || txt.includes('Continue with Password') || txt.includes('改用密碼') || txt.includes('Sign in with Password');
+                });
+                if (continuePwd && !window.__dnClickedContinuePwd) {
+                    window.__dnClickedContinuePwd = true;
+                    continuePwd.click();
+                    return JSON.stringify({ host, action: 'clicked-continue-password' });
+                }
+
+                // 5. Step 2b: Fill Password ONLY when truly interactable (and Apple ID is already filled or no longer shown)
+                const pwdInput = queryAllDeep('#password_text_field, input[type="password"]').find(isInteractableInput);
+                if (pwdInput && (!idInput || idHasValue) && !window.__dnSubmittedPwd) {
+                    setNativeValue(pwdInput, password);
+                    if (pwdInput.value && pwdInput.value.length > 0) {
+                        window.__dnSubmittedPwd = true;
+                        setTimeout(() => {
+                            const btn = findSubmitBtn();
+                            if (btn) btn.click();
+                            else pressEnter(pwdInput);
+                        }, 350);
+                        return JSON.stringify({ host, action: 'submitted-pwd' });
+                    }
+                }
+
+                // 6. On main iCloud landing page, click outer "登入" / "Sign In" button if no login iframe yet
+                if (isMain && !document.querySelector('iframe[src*="idmsa.apple.com"], #aid-auth-widget-iFrame') && !window.__dnClickedOuterSignIn) {
+                    const signInBtn = queryAllDeep('ui-button, button, [role="button"], a').find(el => {
+                        if (!isVisible(el)) return false;
+                        const cls = (el.className || '').toString().toLowerCase();
+                        const txt = (el.innerText || el.textContent || '').trim();
+                        return cls.includes('sign-in')
+                            || txt === '登入'
+                            || txt === 'Sign In'
+                            || txt === '使用 Apple 帳號登入';
+                    });
+                    if (signInBtn) {
+                        window.__dnClickedOuterSignIn = true;
+                        signInBtn.click();
+                        return JSON.stringify({ host, action: 'clicked-outer-signin' });
+                    }
+                }
+
+                return JSON.stringify({ host, action: 'idle', dom: dumpDom() });
+            })();
+            """;
+
+        try
+        {
+            var raw = await runner(script);
+            if (string.IsNullOrEmpty(raw) || raw == "null") return string.Empty;
+            // Unwrap JSON string returned by ExecuteScriptAsync
+            try { return JsonSerializer.Deserialize<string>(raw) ?? raw; } catch { return raw; }
+        }
+        catch (Exception ex)
+        {
+            return $"err:{ex.Message}";
+        }
+    }
+
+    private async void AutoLoginButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new AutoLoginSettingsWindow(_autoLoginService) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            UpdateAutoLoginButtonLabel();
+            _autoLoginPwdSubmitted = false;
+            const string resetJs = "window.__dnSubmittedId = false; window.__dnSubmittedPwd = false; window.__dnClickedContinuePwd = false; window.__dnClickedOuterSignIn = false;";
+            try { if (NotesWebView.CoreWebView2 is not null) await NotesWebView.CoreWebView2.ExecuteScriptAsync(resetJs); } catch { }
+            foreach (var f in _notesFrames.ToList())
+            {
+                try { await f.ExecuteScriptAsync(resetJs); } catch { }
+            }
+
+            if (_autoLoginService.IsEnabled)
+            {
+                StartAutoLoginLoop();
+            }
+        }
+    }
+
+    private void UpdateAutoLoginButtonLabel()
+    {
+        AutoLoginButton.Content = _autoLoginService.IsEnabled ? "🔑 自動登入：開" : "🔑 自動登入";
+    }
+
     private void ReloadButton_Click(object sender, RoutedEventArgs e) => ReloadNotes();
 
     private void ReloadNotes()
     {
+        _autoLoginPwdSubmitted = false;
         if (_isWebViewReady) NotesWebView.CoreWebView2?.Reload();
     }
 
@@ -633,6 +974,7 @@ public partial class MainWindow : Window
             UnlockErrorText.Visibility = Visibility.Collapsed;
             LockOverlay.Visibility = Visibility.Collapsed;
             NotesWebView.Visibility = Visibility.Visible;
+            StartAutoLoginLoop();
         }
         else
         {
